@@ -1,0 +1,85 @@
+name: Build macOS .app
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-macos:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies (filter Windows-only packages)
+        run: |
+          python -m pip install --upgrade pip
+          if [ -f requirements.txt ]; then
+            grep -viE '^(pywin32|pycaw|comtypes|winsdk|pyaudiowpatch|winrt|pypiwin32)([=<>!~;[:space:]]|$)' requirements.txt > requirements-mac.txt || true
+            pip install -r requirements-mac.txt
+          fi
+          pip install pyinstaller
+
+      - name: Build ConMeoAssist.app
+        run: |
+          chmod +x build_mac.sh
+          ./build_mac.sh
+
+      - name: Add macOS privacy usage descriptions to Info.plist
+        run: |
+          python3 - <<'EOF'
+          import plistlib
+          from pathlib import Path
+
+          plist_path = Path("dist/ConMeoAssist.app/Contents/Info.plist")
+          with plist_path.open("rb") as f:
+              info = plistlib.load(f)
+
+          info["NSCameraUsageDescription"] = "ConMeoAssist cần quyền Camera để nhận diện cử chỉ tay (nếu bật)."
+          info["NSMicrophoneUsageDescription"] = "ConMeoAssist cần quyền Micro để nhận lệnh giọng nói."
+          info["NSScreenCaptureUsageDescription"] = "ConMeoAssist cần quyền Ghi màn hình để chụp và giải bài tập / dịch nhanh."
+          info["NSHighResolutionCapable"] = True
+
+          with plist_path.open("wb") as f:
+              plistlib.dump(info, f)
+          EOF
+
+      - name: Create HUONG_DAN_MACOS.txt
+        run: |
+          cat <<'EOF' > dist/HUONG_DAN_MACOS.txt
+          HUONG DAN MO CONMEOASSIST TREN MACOS
+          ====================================
+
+          1. Vượt Gatekeeper lần đầu mở ứng dụng:
+             - Kéo ConMeoAssist.app vào thư mục Applications (hoặc để ở thư mục bất kỳ).
+             - KHÔNG nhấp đúp ngay lần đầu. Hãy Chuột phải (hoặc Control + Click) vào ConMeoAssist.app -> chọn "Open" (Mở).
+             - Khi hộp thoại cảnh báo hiện lên, bấm "Open" (Mở) một lần nữa. Các lần sau có thể mở bình thường.
+             - Nếu macOS vẫn chặn, vào System Settings -> Privacy & Security -> kéo xuống bấm "Open Anyway".
+
+          2. Cấp quyền hệ thống bắt buộc (System Settings -> Privacy & Security):
+             - Camera: Bật cho ConMeoAssist (nếu sử dụng tính năng nhận diện cử chỉ).
+             - Microphone: Bật cho ConMeoAssist (để dùng thu âm / giọng nói).
+             - Screen & System Audio Recording: Bật cho ConMeoAssist (để quét màn hình giải bài tập / Quiz).
+             - Accessibility: Bật cho ConMeoAssist (để hỗ trợ phím tắt / thao tác chuột).
+
+          3. Thao tác chuột trên Trackpad Mac:
+             - Nhấp đúp chuột trái lên Mèo: Kích hoạt thu âm nhanh.
+             - Chạm 2 ngón / Chuột phải / Control + Click lên Mèo: Mở menu chức năng.
+          EOF
+
+      - name: Package ConMeoAssist_macOS.zip
+        run: |
+          cd dist
+          zip -r -y ConMeoAssist_macOS.zip ConMeoAssist.app HUONG_DAN_MACOS.txt
+
+      - name: Upload macOS .app Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ConMeoAssist_macOS
+          path: dist/ConMeoAssist_macOS.zip
+          retention-days: 30

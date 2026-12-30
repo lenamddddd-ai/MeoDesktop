@@ -1,0 +1,25 @@
+.env
+.env.*
+venv/
+.venv/
+.venv*/
+dist/
+dist_release/
+Meo_Assist_Release/
+build/
+build_release/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.exe
+*.pkg
+*.zip
+*.rar
+*.app/
+oracleJdk-27/
+con mèo IU/
+backup_old/
+build_code/
+build_new/
+.DS_Store

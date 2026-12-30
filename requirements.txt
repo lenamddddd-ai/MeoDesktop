@@ -1,0 +1,13 @@
+google-genai
+pillow
+pyperclip
+keyboard
+pynput
+SpeechRecognition
+sounddevice
+numpy
+pyautogui
+psutil
+pywin32
+pycaw
+comtypes
