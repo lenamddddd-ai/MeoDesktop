@@ -30,7 +30,7 @@ else:
     wintypes = None
 import tkinter as tk
 import numpy as np
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageDraw, ImageFilter, ImageTk
 
 
 # Bảng mã 7-segment chuẩn: (a=top, b=top-right, c=bot-right, d=bot, e=bot-left, f=top-left, g=mid)
@@ -991,15 +991,22 @@ class FocusClockOverlay:
 
     def _tick_draw(self):
         self._tick_job = None
-        if not self.active or self._dib is None or not self._hwnd:
+        if not self.active:
+            return
+        if sys.platform == "win32" and (self._dib is None or not self._hwnd):
             return
         try:
             now_m = time.monotonic()
             dt = max(0.01, min(0.08, now_m - self._last_mono)) if self._last_mono > 0 else 0.033
             self._last_mono = now_m
             im_rgba = self.render_frame_rgba(dt, now_m)
-            self._write_rgba_to_premul_bgra(im_rgba, self._dib["arr"])
-            self._present_ulw(self._hwnd, self._dib, self._x, self._y)
+            if sys.platform == "win32":
+                self._write_rgba_to_premul_bgra(im_rgba, self._dib["arr"])
+                self._present_ulw(self._hwnd, self._dib, self._x, self._y)
+            elif getattr(self, "_tk_cv", None) is not None and getattr(self, "_tk_img_item", None) is not None:
+                photo = ImageTk.PhotoImage(im_rgba)
+                self._tk_photo_ref = photo
+                self._tk_cv.itemconfig(self._tk_img_item, image=photo)
         except Exception as exc:
             print(f"[FOCUS-CLOCK] Render tick error: {exc}", flush=True)
 
@@ -1011,8 +1018,6 @@ class FocusClockOverlay:
 
     def start(self):
         """Biến hình: Ẩn Con Mèo, hiển thị Đồng hồ 3D LED Neon (ưu tiên vị trí góc đã lưu, lần đầu căn theo Con Mèo)."""
-        if sys.platform != "win32":
-            return False
         if self.active and self._win is not None and self._win.winfo_exists():
             self._ensure_topmost()
             return True
@@ -1039,7 +1044,8 @@ class FocusClockOverlay:
 
         w = tk.Toplevel(self.root)
         w.overrideredirect(True)
-        w.configure(bg="#000000")
+        bg_key = "systemTransparent" if sys.platform == "darwin" else "#000000"
+        w.configure(bg=bg_key)
         try:
             w.attributes("-topmost", True)
         except tk.TclError:
@@ -1048,13 +1054,34 @@ class FocusClockOverlay:
             w.attributes("-toolwindow", True)
         except tk.TclError:
             pass
+        if sys.platform == "darwin":
+            try:
+                w.wm_attributes("-transparent", True)
+            except tk.TclError:
+                pass
         w.geometry(f"{self.WIN_W}x{self.WIN_H}+{self._x}+{self._y}")
         w.update_idletasks()
 
-        w.bind("<ButtonPress-1>", self._on_press)
-        w.bind("<B1-Motion>", self._on_motion)
-        w.bind("<ButtonRelease-1>", self._on_release)
-        w.bind("<Button-3>", self._open_context_menu)
+        if sys.platform != "win32":
+            cv = tk.Canvas(w, width=self.WIN_W, height=self.WIN_H, bg=bg_key, highlightthickness=0, bd=0)
+            cv.pack(fill="both", expand=True)
+            self._tk_cv = cv
+            self._tk_img_item = cv.create_image(0, 0, anchor="nw")
+            self._tk_photo_ref = None
+            for target_w in (w, cv):
+                target_w.bind("<ButtonPress-1>", self._on_press)
+                target_w.bind("<B1-Motion>", self._on_motion)
+                target_w.bind("<ButtonRelease-1>", self._on_release)
+                target_w.bind("<Button-3>", self._open_context_menu)
+                target_w.bind("<Button-2>", self._open_context_menu)
+                target_w.bind("<Control-Button-1>", self._open_context_menu)
+        else:
+            self._tk_cv = None
+            self._tk_img_item = None
+            w.bind("<ButtonPress-1>", self._on_press)
+            w.bind("<B1-Motion>", self._on_motion)
+            w.bind("<ButtonRelease-1>", self._on_release)
+            w.bind("<Button-3>", self._open_context_menu)
 
         self._ctx_menu = tk.Menu(
             w,
@@ -1070,8 +1097,12 @@ class FocusClockOverlay:
         self._ctx_menu.add_command(label="🦋 Ong Bướm Bay Lượn: BẬT", command=self._on_toggle_nature)
 
         self._win = w
-        self._hwnd = self._apply_layered_interactive_win32(w)
-        self._dib = self._create_dib_surface(self.WIN_W, self.WIN_H)
+        if sys.platform == "win32":
+            self._hwnd = self._apply_layered_interactive_win32(w)
+            self._dib = self._create_dib_surface(self.WIN_W, self.WIN_H)
+        else:
+            self._hwnd = None
+            self._dib = None
         self._start_mono = time.monotonic()
         self._last_mono = self._start_mono
         self.active = True

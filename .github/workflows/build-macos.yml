@@ -1,11 +1,34 @@
-name: Build macOS .app
+name: Build macOS .dmg
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/build-macos.yml"
+      - "build_mac.sh"
+      - "requirements.txt"
+      - "code.py"
+      - "modules/**"
 
 jobs:
   build-macos:
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: ARM64
+            runner: macos-latest
+            dmg_name: ConMeoAssist-macOS-ARM64.dmg
+            artifact_name: ConMeoAssist-macOS-ARM64
+            optional: false
+          - arch: Intel
+            runner: macos-15-intel
+            dmg_name: ConMeoAssist-macOS-Intel.dmg
+            artifact_name: ConMeoAssist-macOS-Intel
+            optional: true
+    runs-on: ${{ matrix.runner }}
+    continue-on-error: ${{ matrix.optional }}
 
     steps:
       - name: Checkout repository
@@ -16,8 +39,9 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install dependencies (filter Windows-only packages)
+      - name: Verify architecture & install dependencies
         run: |
+          uname -m
           python -m pip install --upgrade pip
           if [ -f requirements.txt ]; then
             grep -viE '^(pywin32|pycaw|comtypes|winsdk|pyaudiowpatch|winrt|pypiwin32)([=<>!~;[:space:]]|$)' requirements.txt > requirements-mac.txt || true
@@ -25,12 +49,41 @@ jobs:
           fi
           pip install pyinstaller
 
+      - name: Run macOS smoke tests (syntax, imports, assets, Keychain)
+        run: |
+          python -m py_compile code.py circular_visualizer.py edge_4_visualizer.py music_now_playing.py wasapi_audio_bus.py weekly_schedule_ui.py
+          find modules -name "*.py" -print0 | xargs -0 python -m py_compile
+          python3 - <<'EOF'
+          import os, subprocess, sys
+          for mod in (
+              "modules.core.tray_icon",
+              "modules.quiz.quiz_helper",
+              "modules.clock.focus_clock",
+              "modules.notes.sticky_notes",
+              "modules.notes.notebook",
+              "modules.tarot.tarot_v2_engine",
+              "circular_visualizer",
+              "edge_4_visualizer",
+              "music_now_playing",
+          ):
+              __import__(mod)
+          assert os.path.isdir("assets"), "Missing assets/"
+          assert os.path.isdir("modules"), "Missing modules/"
+          # Smoke test macOS Keychain CLI
+          svc = "ConMeoAssist_SmokeTest_Key"
+          subprocess.run(["/usr/bin/security", "add-generic-password", "-U", "-a", "test", "-s", svc, "-w", "dummy_val"], check=True)
+          out = subprocess.check_output(["/usr/bin/security", "find-generic-password", "-a", "test", "-s", svc, "-w"], text=True).strip()
+          assert out == "dummy_val", f"Keychain mismatch: {out}"
+          subprocess.run(["/usr/bin/security", "delete-generic-password", "-a", "test", "-s", svc], check=True)
+          print("MACOS_SMOKE_TEST_OK")
+          EOF
+
       - name: Build ConMeoAssist.app
         run: |
           chmod +x build_mac.sh
           ./build_mac.sh
 
-      - name: Add macOS privacy usage descriptions to Info.plist
+      - name: Update Info.plist with macOS permissions & metadata
         run: |
           python3 - <<'EOF'
           import plistlib
@@ -40,46 +93,62 @@ jobs:
           with plist_path.open("rb") as f:
               info = plistlib.load(f)
 
+          info["CFBundleIdentifier"] = "com.conmeo.assist"
+          info["CFBundleName"] = "ConMeoAssist"
+          info["CFBundleDisplayName"] = "ConMeoAssist"
+          info["CFBundleShortVersionString"] = "1.0.0"
+          info["NSHighResolutionCapable"] = True
           info["NSCameraUsageDescription"] = "ConMeoAssist cần quyền Camera để nhận diện cử chỉ tay (nếu bật)."
           info["NSMicrophoneUsageDescription"] = "ConMeoAssist cần quyền Micro để nhận lệnh giọng nói."
           info["NSScreenCaptureUsageDescription"] = "ConMeoAssist cần quyền Ghi màn hình để chụp và giải bài tập / dịch nhanh."
-          info["NSHighResolutionCapable"] = True
 
           with plist_path.open("wb") as f:
               plistlib.dump(info, f)
           EOF
 
-      - name: Create HUONG_DAN_MACOS.txt
+      - name: Verify .app bundle & create HUONG_DAN_MACOS.txt
         run: |
-          cat <<'EOF' > dist/HUONG_DAN_MACOS.txt
-          HUONG DAN MO CONMEOASSIST TREN MACOS
-          ====================================
+          test -x "dist/ConMeoAssist.app/Contents/MacOS/ConMeoAssist"
+          test -f "dist/ConMeoAssist.app/Contents/Info.plist"
+          mkdir -p dmg_stage
+          cp -R "dist/ConMeoAssist.app" dmg_stage/
+          ln -s /Applications dmg_stage/Applications
+          cat <<'EOF' > dmg_stage/HUONG_DAN_MACOS.txt
+          HUONG DAN CAI DAT & MO CONMEOASSIST TREN MACOS
+          ===============================================
 
-          1. Vượt Gatekeeper lần đầu mở ứng dụng:
-             - Kéo ConMeoAssist.app vào thư mục Applications (hoặc để ở thư mục bất kỳ).
-             - KHÔNG nhấp đúp ngay lần đầu. Hãy Chuột phải (hoặc Control + Click) vào ConMeoAssist.app -> chọn "Open" (Mở).
-             - Khi hộp thoại cảnh báo hiện lên, bấm "Open" (Mở) một lần nữa. Các lần sau có thể mở bình thường.
-             - Nếu macOS vẫn chặn, vào System Settings -> Privacy & Security -> kéo xuống bấm "Open Anyway".
+          1. Cai dat:
+             - Keo "ConMeoAssist.app" tha vao thu muc "Applications".
 
-          2. Cấp quyền hệ thống bắt buộc (System Settings -> Privacy & Security):
-             - Camera: Bật cho ConMeoAssist (nếu sử dụng tính năng nhận diện cử chỉ).
-             - Microphone: Bật cho ConMeoAssist (để dùng thu âm / giọng nói).
-             - Screen & System Audio Recording: Bật cho ConMeoAssist (để quét màn hình giải bài tập / Quiz).
-             - Accessibility: Bật cho ConMeoAssist (để hỗ trợ phím tắt / thao tác chuột).
+          2. Vuot Gatekeeper lan dau mo ung dung (app chua ky Apple Developer ID):
+             - KHONG nhap dup ngay lan dau. Hay Chuot phai (hoac Control + Click) vao ConMeoAssist.app -> chon "Open" (Mo).
+             - Khi hop thoai canh bao hien len, bam "Open" (Mo) mot lan nua.
+             - Neu macOS van chan, vao System Settings -> Privacy & Security -> keo xuong bam "Open Anyway".
 
-          3. Thao tác chuột trên Trackpad Mac:
-             - Nhấp đúp chuột trái lên Mèo: Kích hoạt thu âm nhanh.
-             - Chạm 2 ngón / Chuột phải / Control + Click lên Mèo: Mở menu chức năng.
+          3. Cap quyen he thong (System Settings -> Privacy & Security):
+             - Microphone: Bat cho ConMeoAssist (de dung giong noi).
+             - Screen & System Audio Recording: Bat cho ConMeoAssist (de quet man hinh / Quiz).
+             - Camera: Bat cho ConMeoAssist (neu dung nhan dien cu chi).
+             - Accessibility: Bat cho ConMeoAssist (neu dung thao tac ho tro).
+
+          4. Nhap Gemini API Key:
+             - Lan dau mo ung dung, nhap Gemini API Key cua ban (luu an toan trong macOS Keychain).
+             - Co the doi hoac xoa key bat ky luc nao trong menu chuot phai -> "Cai dat API Key (Gemini AI)".
           EOF
 
-      - name: Package ConMeoAssist_macOS.zip
+      - name: Create & verify .dmg (${{ matrix.dmg_name }})
         run: |
-          cd dist
-          zip -r -y ConMeoAssist_macOS.zip ConMeoAssist.app HUONG_DAN_MACOS.txt
+          hdiutil create -volname "ConMeoAssist" -srcfolder dmg_stage -ov -format UDZO "dist/${{ matrix.dmg_name }}"
+          ls -lh "dist/${{ matrix.dmg_name }}"
+          MNT=$(hdiutil attach "dist/${{ matrix.dmg_name }}" -readonly -nobrowse | grep -E '/Volumes/' | awk '{print $NF}')
+          test -d "${MNT}/ConMeoAssist.app"
+          test -f "${MNT}/HUONG_DAN_MACOS.txt"
+          hdiutil detach "${MNT}"
+          echo "DMG_VERIFIED_OK: ${{ matrix.dmg_name }}"
 
-      - name: Upload macOS .app Artifact
+      - name: Upload ${{ matrix.dmg_name }} Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ConMeoAssist_macOS
-          path: dist/ConMeoAssist_macOS.zip
+          name: ${{ matrix.artifact_name }}
+          path: dist/${{ matrix.dmg_name }}
           retention-days: 30
